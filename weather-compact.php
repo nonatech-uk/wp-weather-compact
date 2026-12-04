@@ -3,7 +3,8 @@
  * Plugin Name: Weather Compact
  * Plugin URI: https://github.com/nonatech-uk/wp-weather-compact
  * Description: Compact one-line weather display with click-to-expand detail
- * Version: 1.0.2
+ * Version: 1.0.3
+ * Update URI: https://github.com/nonatech-uk/wp-weather-compact
  * Author: NonaTech Services Ltd
  * License: CC BY-NC 4.0
  */
@@ -12,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('WEATHER_COMPACT_VERSION', '1.0.2');
+define('WEATHER_COMPACT_VERSION', '1.0.3');
 
 // Initialize GitHub updater
 require_once plugin_dir_path(__FILE__) . 'includes/class-github-updater.php';
@@ -234,11 +235,11 @@ class Weather_Compact {
 
         $output .= '<div class="weather-compact-detail">';
         $output .= '<div>Feels like: ' . $feels_like . $temp_unit . '</div>';
-        $output .= '<div>Humidity: ' . $weather['humidity'] . '%</div>';
+        $output .= '<div>Humidity: ' . intval($weather['humidity']) . '%</div>';
         $output .= '<div>Wind: ' . round($weather['wind_speed']) . ' ' . $speed_unit . ' ' . $this->degrees_to_direction($weather['wind_deg']) . '</div>';
-        $output .= '<div>Pressure: ' . $weather['pressure'] . ' hPa</div>';
+        $output .= '<div>Pressure: ' . intval($weather['pressure']) . ' hPa</div>';
         $output .= '<div>Visibility: ' . round($weather['visibility'] / 1000) . ' km</div>';
-        $output .= '<div>Sunrise: ' . $weather['sunrise'] . ' | Sunset: ' . $weather['sunset'] . '</div>';
+        $output .= '<div>Sunrise: ' . esc_html($weather['sunrise']) . ' | Sunset: ' . esc_html($weather['sunset']) . '</div>';
         $output .= '</div>';
 
         $output .= '</div>';
@@ -259,6 +260,22 @@ class Weather_Compact {
             return $cached;
         }
 
+        // Back off for a few minutes after a failure instead of calling the API on every page view
+        if (get_transient($cache_key . '_err') !== false) {
+            return new WP_Error('api_backoff', 'Weather temporarily unavailable');
+        }
+
+        $result = $this->fetch_weather_uncached($options);
+        if (is_wp_error($result)) {
+            set_transient($cache_key . '_err', 1, 5 * MINUTE_IN_SECONDS);
+        }
+        return $result;
+    }
+
+    private function fetch_weather_uncached($options) {
+        $cache_key = 'weather_compact_data';
+        $cache_duration = ($options['cache_duration'] ?? 30) * MINUTE_IN_SECONDS;
+
         $api_key = $options['api_key'] ?? '';
         $lat = $options['latitude'] ?? 51.8614;
         $lon = $options['longitude'] ?? -0.6833;
@@ -271,10 +288,13 @@ class Weather_Compact {
             'units' => $units
         ), 'https://api.openweathermap.org/data/2.5/weather');
 
-        $response = wp_remote_get($url, array('timeout' => 10));
+        $response = wp_remote_get($url, array('timeout' => 3));
 
         if (is_wp_error($response)) {
             return $response;
+        }
+        if (wp_remote_retrieve_response_code($response) !== 200) {
+            return new WP_Error('api_error', 'Weather API returned HTTP ' . wp_remote_retrieve_response_code($response));
         }
 
         $body = wp_remote_retrieve_body($response);
